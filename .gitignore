@@ -1,0 +1,25 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv
+
+# Generated: Kaggle download + built datasets, downloaded weights, training runs, saved figures
+datasets/
+runs/
+weights/
+figures/
+*.pt
+examples/
+annotations/
+markable/
+uv.lock
+
+# Job logs (tmux session rft)
+logs/
