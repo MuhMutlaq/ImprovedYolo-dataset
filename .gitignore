@@ -16,10 +16,12 @@ runs/
 weights/
 figures/
 *.pt
-examples/
-annotations/
+*.png
+*.jpg
 markable/
 uv.lock
+old/
+*.pth
 
 # Job logs (tmux session rft)
 logs/
