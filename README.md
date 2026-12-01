@@ -10,6 +10,8 @@ An analysis of the dataset showed that its **annotations, not the model, limited
 therefore went into the data:
 
 * duplicate images were removed and contradicting labels were merged;
+* the vegetation classes (`grass`, `branch`, `leaf`) were removed together with their annotations, because they are
+  ambiguous and very hard for the model to predict properly;
 * missing, wrong and ambiguous annotations were corrected in a cross-validated review.
 
 The training recipe and the model were then chosen with 5-fold cross-validation. The best model is an
@@ -73,11 +75,12 @@ found, how it was addressed and the evidence for the effect.
 |---|---|---|---|---|
 | 1 | The 2400 images are only **1007 different frames** (mirrored, flipped and rotated copies). 77 % of the val images and 71 % of the test images had a copy in the train folder | Copy detection; one image per frame; split by scene | `02_dataset_preparation.ipynb`, `rft.py` | Validation and test scores are honest (no leakage) |
 | 2 | The copies of a frame were annotated separately and **disagree**: only about half of the objects are boxed in every copy | All copies' boxes mapped into one frame and merged; class conflicts painted out | `02_dataset_preparation.ipynb`, `rft.py` | Objects boxed in only some copies are recovered |
-| 3 | Much visible trash is **never boxed**, and some boxes are **wrong or ambiguous** | Cross-validated **label audit**: 856 model proposals reviewed by eye | `annotate.py`, `annotations/` | 1441 → **1787 boxes (+24 %)**, 52 class corrections, 175 ambiguous regions painted out |
-| 4 | Objects were filmed in one direction (bottles mostly upright). Without 90° turns in training, a model scored only 0.34 val mAP50 on turned images (0.84 upright) | 90° turns (transpose) and flips added to the augmentation | `training.py` | Test turned by 90°: 0.953, the same as upright |
-| 5 | One 147-image validation split is **too noisy** for decisions: ±0.013 mAP50 from epoch to epoch, ±0.02 between runs | 5-fold scene-grouped cross-validation; `best.pt` chosen by the 5-epoch mean val mAP50 | `crossval.py`, `trainer.py` | The epoch count and inference mode are chosen on 859 frames instead of 147 |
-| 6 | The earlier YOLO26l model **memorised** its training images (train mAP50 0.996 vs val 0.855) | Larger COCO-pretrained YOLO26x; AdamW with effective weight decay 0.05; stronger augmentation | `training.py` | Part of the recipe validated by cross-validation (no separate ablation) |
-| 7 | A single model's errors depend on the frames it was trained on | Ensemble of the 5 fold models (WBF) with test-time augmentation | `ensemble.py`, `evaluation.py` | Test mAP50 +0.008 and mAP50-95 +0.030 over the single final model; +0.027 mAP50 on the original labels |
+| 3 | The vegetation classes `grass`, `branch` and `leaf` (902 of the 3510 raw boxes) are **ambiguous** and very hard for the model to predict properly: plants have no clear outline, and these are the least consistently annotated classes | The three classes were removed with all their annotations; the plants stay in the images as background | `02_dataset_preparation.ipynb`, `TRASH_CLASSES` in `__init__.py` | The model learns 5 well-defined classes, without inconsistent vegetation targets |
+| 4 | Much visible trash is **never boxed**, and some boxes are **wrong or ambiguous** | Cross-validated **label audit**: 856 model proposals reviewed by eye | `annotate.py`, `annotations/` | 1441 → **1787 boxes (+24 %)**, 52 class corrections, 175 ambiguous regions painted out |
+| 5 | Objects were filmed in one direction (bottles mostly upright). Without 90° turns in training, a model scored only 0.34 val mAP50 on turned images (0.84 upright) | 90° turns (transpose) and flips added to the augmentation | `training.py` | Test turned by 90°: 0.953, the same as upright |
+| 6 | One 147-image validation split is **too noisy** for decisions: ±0.013 mAP50 from epoch to epoch, ±0.02 between runs | 5-fold scene-grouped cross-validation; `best.pt` chosen by the 5-epoch mean val mAP50 | `crossval.py`, `trainer.py` | The epoch count and inference mode are chosen on 859 frames instead of 147 |
+| 7 | The earlier YOLO26l model **memorised** its training images (train mAP50 0.996 vs val 0.855) | Larger COCO-pretrained YOLO26x; AdamW with effective weight decay 0.05; stronger augmentation | `training.py` | Part of the recipe validated by cross-validation (no separate ablation) |
+| 8 | A single model's errors depend on the frames it was trained on | Ensemble of the 5 fold models (WBF) with test-time augmentation | `ensemble.py`, `evaluation.py` | Test mAP50 +0.008 and mAP50-95 +0.030 over the single final model; +0.027 mAP50 on the original labels |
 
 ### 1.1 Clean data and an honest split
 
@@ -91,8 +94,30 @@ found, how it was addressed and the evidence for the effect.
     of the image, so they are taught neither as trash nor as background.
 * **Scene-grouped split.** All copies and the neighbouring video frames of a scene go to the same split. The
   split is 70 / 15 / 15 and stratified per class: **train 712, val 147, test 148 frames**.
-* **Classes.** The raw classes `grass`, `branch` and `leaf` are dropped, since they are not man-made trash. Frames
-  without trash stay in the dataset as background images.
+* **Removing the ambiguous vegetation classes.** The raw dataset has 8 classes. The three vegetation classes,
+  `grass`, `branch` and `leaf`, were removed together with all their annotations (902 of the 3510 raw boxes),
+  because they are ambiguous and very hard for the model to predict properly.
+  * **The objects have no clear outline.** A `grass` box is usually an arbitrary rectangle drawn on a continuous
+    strip of riverbank plants. Where a branch or a clump of leaves ends is a matter of opinion.
+  * **So the labels are inconsistent.** Grass and branch are the least consistently annotated classes in the
+    dataset: the people who labelled the copies of the same frame drew these boxes differently each time (table
+    below). A model cannot learn to predict a target that changes from one annotation to the next. Keeping these
+    classes would also have added noise to the training of the trash classes.
+  * **They are not trash.** The project detects man-made floating trash.
+
+  The plants are not erased from the images. They stay visible without a box, so the model learns them as
+  background and does not report them as trash. Frames without any trash stay in the dataset as background
+  images.
+
+  | Class | Raw boxes | Boxed in every copy of its frame | Boxed in one copy only | Box overlap between copies (mean IoU) |
+  |---|---|---|---|---|
+  | `grass` (removed) | 201 | 30 % | 35 % | 0.70 |
+  | `branch` (removed) | 434 | 25 % | 37 % | 0.75 |
+  | `leaf` (removed) | 267 | 40 % | 31 % | 0.80 |
+  | `bottle` (kept, for comparison) | 1691 | 58 % | 9 % | 0.80 |
+  | `plastic-bag` (kept, for comparison) | 411 | 55 % | 16 % | 0.81 |
+
+  Source: `01_data_exploration.ipynb`, sections 2, 6 and 8.
 
 ### 1.2 Corrected annotations: the cross-validated label audit
 
