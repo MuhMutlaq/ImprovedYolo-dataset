@@ -10,6 +10,8 @@ An analysis of the dataset showed that its **annotations, not the model, limited
 therefore went into the data:
 
 * duplicate images were removed and contradicting labels were merged;
+* our own offline data augmentation was removed after we found that YOLO already augments the images itself
+  during training;
 * the vegetation classes (`grass`, `branch`, `leaf`) were removed together with their annotations, because they are
   ambiguous and very hard for the model to predict properly;
 * missing, wrong and ambiguous annotations were corrected in a cross-validated review.
@@ -66,7 +68,8 @@ the original labels, so those labels count them as false alarms and precision fa
 
 ## 1. What was done to improve accuracy
 
-**Starting point.** The first models, trained on the dataset as published, reached about 0.79 val mAP50. That
+**Starting point.** The first models, trained on the dataset as published plus our own augmented copies, reached
+about 0.79 val mAP50. That
 split leaked copies of training images into validation and test, so this number cannot be compared with the
 results above. `01_data_exploration.ipynb` traced the limit to the data. The table lists every problem that was
 found, how it was addressed and the evidence for the effect.
@@ -74,13 +77,14 @@ found, how it was addressed and the evidence for the effect.
 | # | Problem found | What was done | Code | Effect |
 |---|---|---|---|---|
 | 1 | The 2400 images are only **1007 different frames** (mirrored, flipped and rotated copies). 77 % of the val images and 71 % of the test images had a copy in the train folder | Copy detection; one image per frame; split by scene | `02_dataset_preparation.ipynb`, `rft.py` | Validation and test scores are honest (no leakage) |
-| 2 | The copies of a frame were annotated separately and **disagree**: only about half of the objects are boxed in every copy | All copies' boxes mapped into one frame and merged; class conflicts painted out | `02_dataset_preparation.ipynb`, `rft.py` | Objects boxed in only some copies are recovered |
-| 3 | The vegetation classes `grass`, `branch` and `leaf` (902 of the 3510 raw boxes) are **ambiguous** and very hard for the model to predict properly: plants have no clear outline, and these are the least consistently annotated classes | The three classes were removed with all their annotations; the plants stay in the images as background | `02_dataset_preparation.ipynb`, `TRASH_CLASSES` in `__init__.py` | The model learns 5 well-defined classes, without inconsistent vegetation targets |
-| 4 | Much visible trash is **never boxed**, and some boxes are **wrong or ambiguous** | Cross-validated **label audit**: 856 model proposals reviewed by eye | `annotate.py`, `annotations/` | 1441 → **1787 boxes (+24 %)**, 52 class corrections, 175 ambiguous regions painted out |
-| 5 | Objects were filmed in one direction (bottles mostly upright). Without 90° turns in training, a model scored only 0.34 val mAP50 on turned images (0.84 upright) | 90° turns (transpose) and flips added to the augmentation | `training.py` | Test turned by 90°: 0.953, the same as upright |
-| 6 | One 147-image validation split is **too noisy** for decisions: ±0.013 mAP50 from epoch to epoch, ±0.02 between runs | 5-fold scene-grouped cross-validation; `best.pt` chosen by the 5-epoch mean val mAP50 | `crossval.py`, `trainer.py` | The epoch count and inference mode are chosen on 859 frames instead of 147 |
-| 7 | The earlier YOLO26l model **memorised** its training images (train mAP50 0.996 vs val 0.855) | Larger COCO-pretrained YOLO26x; AdamW with effective weight decay 0.05; stronger augmentation | `training.py` | Part of the recipe validated by cross-validation (no separate ablation) |
-| 8 | A single model's errors depend on the frames it was trained on | Ensemble of the 5 fold models (WBF) with test-time augmentation | `ensemble.py`, `evaluation.py` | Test mAP50 +0.008 and mAP50-95 +0.030 over the single final model; +0.027 mAP50 on the original labels |
+| 2 | Before we studied how YOLO trains, we had added our own **offline data augmentation**: two extra augmented copies of every training image (flips, ±10° rotation). YOLO already augments every image itself during training | After reading the structure of the YOLO training pipeline, our offline augmentation was removed; augmentation now happens only inside YOLO | `training.py` | No double augmentation, tight boxes, epochs about 3× shorter ([section 1.3](#13-data-augmentation-is-done-by-yolo-itself)) |
+| 3 | The copies of a frame were annotated separately and **disagree**: only about half of the objects are boxed in every copy | All copies' boxes mapped into one frame and merged; class conflicts painted out | `02_dataset_preparation.ipynb`, `rft.py` | Objects boxed in only some copies are recovered |
+| 4 | The vegetation classes `grass`, `branch` and `leaf` (902 of the 3510 raw boxes) are **ambiguous** and very hard for the model to predict properly: plants have no clear outline, and these are the least consistently annotated classes | The three classes were removed with all their annotations; the plants stay in the images as background | `02_dataset_preparation.ipynb`, `TRASH_CLASSES` in `__init__.py` | The model learns 5 well-defined classes, without inconsistent vegetation targets |
+| 5 | Much visible trash is **never boxed**, and some boxes are **wrong or ambiguous** | Cross-validated **label audit**: 856 model proposals reviewed by eye | `annotate.py`, `annotations/` | 1441 → **1787 boxes (+24 %)**, 52 class corrections, 175 ambiguous regions painted out |
+| 6 | Objects were filmed in one direction (bottles mostly upright). Without 90° turns in training, a model scored only 0.34 val mAP50 on turned images (0.84 upright) | 90° turns (transpose) and flips added to the augmentation | `training.py` | Test turned by 90°: 0.953, the same as upright |
+| 7 | One 147-image validation split is **too noisy** for decisions: ±0.013 mAP50 from epoch to epoch, ±0.02 between runs | 5-fold scene-grouped cross-validation; `best.pt` chosen by the 5-epoch mean val mAP50 | `crossval.py`, `trainer.py` | The epoch count and inference mode are chosen on 859 frames instead of 147 |
+| 8 | The earlier YOLO26l model **memorised** its training images (train mAP50 0.996 vs val 0.855) | Larger COCO-pretrained YOLO26x; AdamW with effective weight decay 0.05; stronger augmentation | `training.py` | Part of the recipe validated by cross-validation (no separate ablation) |
+| 9 | A single model's errors depend on the frames it was trained on | Ensemble of the 5 fold models (WBF) with test-time augmentation | `ensemble.py`, `evaluation.py` | Test mAP50 +0.008 and mAP50-95 +0.030 over the single final model; +0.027 mAP50 on the original labels |
 
 ### 1.1 Clean data and an honest split
 
@@ -167,7 +171,39 @@ Boxes per class (all splits), before and after the review:
 
 All conventions are listed at the top of `annotations/round1_review.txt`.
 
-### 1.3 Training recipe
+### 1.3 Data augmentation is done by YOLO itself
+
+**Data augmentation** creates modified versions of the training images (flipped, rotated, rescaled, recoloured …),
+so that the model learns what trash looks like instead of memorising the training images.
+
+**What we did first.** Before we studied how YOLO trains, we implemented our own **offline** augmentation. Every
+training image was saved as two extra augmented copies, with flips and a random rotation of up to ±10°.
+
+**What we found.** After reading the structure of the YOLO training pipeline, we realised that YOLO already does
+data augmentation by itself. It augments every image **on the fly**: each time an image is loaded, YOLO applies a
+new random combination of mosaic, mixup, scaling, translation, flips and colour changes. Our own step therefore hurt
+both the data and the model's accuracy instead of helping:
+
+* **Every image was augmented twice.** YOLO augmented our already augmented copies. The result was unrealistic
+  images, and every epoch took about three times longer.
+* **The copies were fixed.** The model saw the same three versions of an image in every epoch. YOLO creates a new
+  random version each time, which gives far more variety.
+* **The rotation loosened the boxes.** Rotating an image by up to 10° turns every box into a larger axis-aligned
+  box around the rotated object. The labels then no longer fit the objects tightly, which hurts localisation
+  (mAP50-95).
+* **Copies make leakage easy.** An augmented copy is a near-duplicate of its original. The earlier split also
+  spread copies of the same frame over train, val and test (the RFT dataset itself was published with flipped and
+  rotated copies, [section 1.1](#11-clean-data-and-an-honest-split)). The old score of about 0.79 was therefore
+  partly measured on images the model had already trained on.
+
+**What we changed.** We removed our offline augmentation completely. Augmentation now happens only inside YOLO's
+training pipeline, configured through its settings (see the recipe in section 1.4). Every training image is seen as
+a new random variant in every epoch: over 120 epochs, the model sees about 120 different versions of each image. The
+only augmentation we added ourselves is the 90° turn (transpose), because YOLO's settings only offer small random
+rotations. It is inserted into the same on-the-fly pipeline (`RandomTranspose` in `training.py`) and saves no extra
+images.
+
+### 1.4 Training recipe
 
 All settings are in `src/imageprocessing/training.py` (`TrainConfig`). Every field is also a `train.py` option.
 
@@ -183,7 +219,7 @@ All settings are in `src/imageprocessing/training.py` (`TrainConfig`). Every fie
 | Data loader | 4 workers started with `fork`, images cached in RAM | Python 3.14's default `forkserver` re-imports torch in every worker and ran out of RAM |
 | Seed | 42 | Reproducibility |
 
-### 1.4 Decisions made by cross-validation
+### 1.5 Decisions made by cross-validation
 
 The 859 train + val frames are split into **5 folds** of whole scenes, balanced per class (about 172 frames per
 fold). Each fold model is trained on the other 4 folds and validated on its own fold, so every frame is validated
@@ -195,7 +231,7 @@ the test set**:
 * **Number of epochs for the final model**: 101, the median best epoch of the folds (120, 100, 96, 103, 101).
 * **Expected accuracy on new scenes**: mAP50 0.871 ± 0.026.
 
-### 1.5 Ensemble and inference
+### 1.6 Ensemble and inference
 
 The five fold models are combined into one detector:
 
@@ -208,7 +244,7 @@ The five fold models are combined into one detector:
 The ensemble was chosen as the deliverable **before** the test was run. The final single model, trained on all
 859 frames, is the five-times-faster alternative.
 
-### 1.6 Canny edge-guided enhancement (the image-processing step)
+### 1.7 Canny edge-guided enhancement (the image-processing step)
 
 The image is sharpened only around its Canny edges, so object outlines become crisper while flat water and sky
 stay untouched (`src/imageprocessing/canny.py`):
@@ -330,7 +366,7 @@ meaningful.
 |---|---|
 | **Epoch** | One pass over all training images |
 | **Batch** | The images processed together before one weight update. Ultralytics accumulates gradients up to a nominal batch of 64 |
-| **Augmentation** | Random changes to every training image, new in every epoch: mosaic (4 images in one), mixup (two images blended), scaling, translation, flips, 90° turns and colour jitter |
+| **Augmentation** | Random changes to every training image, new in every epoch: mosaic (4 images in one), mixup (two images blended), scaling, translation, flips, 90° turns and colour jitter. YOLO applies them on the fly while it trains; no augmented copies are saved (section 1.3) |
 | **Loss** | The error that training minimises. YOLO26 has three: **box loss** (box position), **cls loss** (class scores) and **l1 loss** (direct coordinate error). Lower is better |
 | **Learning rate, weight decay** | The step size of the weight updates, and a pull of the weights towards zero that counters overfitting |
 | **EMA** | The saved model is an exponential moving average of the recent weights, which is smoother and more accurate |
